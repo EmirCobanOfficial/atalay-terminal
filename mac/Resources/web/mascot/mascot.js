@@ -1038,6 +1038,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
   }
 
   function setMode(next, durationSec = 0) {
+    if (next === 'alert') startPoseFx('flinch'); // every startle jolts her: a failure, her panic at the theme chooser
     mode = next;
     modeUntil = durationSec > 0 ? elapsed + durationSec : 0;
     if (next === 'idle' || next === 'sleep') focusPoint = null;
@@ -1377,6 +1378,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
           startFall(false);
           say(pickNew(LINES_SLEEP), 4000);
         }
+        idlePoses(idleSeconds);
         break;
       }
       case 'activity': {
@@ -1711,6 +1713,147 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
         f.a.stop();
         fadingOut.splice(i, 1);
       }
+    }
+  }
+
+  // ---- Poses on top: a flinch, a stretch, a yawn ----
+  // Small rotations laid over whatever her body is playing, without a mode or a clip of their own, so nothing in the
+  // physics, drag or animation state machine changes. Each frame the bones they touch are saved, turned, and put back
+  // at the start of the next frame before the mixer runs: even a bone no clip writes can never drift. The rotations
+  // are in the parent's frame (premultiplied), the same frame applyProceduralPose's numbers are in: z raises her left
+  // arm sideways and lowers her right, x leans her spine forward, y turns her head. s mirrors them for VRM 0 models.
+  const smooth = (a, b, x) => {
+    const t = clamp((x - a) / (b - a), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  // In, hold, out; 0 with no slope at both ends, so a pose never starts or stops with a jolt.
+  const plateau = (inEnd, outStart) => (p) => smooth(0, inEnd, p) * (1 - smooth(outStart, 1, p));
+  const POSES = {
+    // A jolt: up in 0.06 s, gone in the rest. Spine and head back, shoulders up, arms a little forward.
+    flinch: {
+      len: 0.45,
+      holds: false,
+      env: (p) => smooth(0, 0.13, p) * (1 - smooth(0.13, 1, p)) ** 2,
+      bones: (s) => ({
+        spine: [-0.1, 0, 0], chest: [-0.08, 0, 0], head: [-0.2, 0.14, 0],
+        leftShoulder: [0, 0, -s * 0.2], rightShoulder: [0, 0, s * 0.2],
+        leftUpperArm: [-0.3, 0, s * 0.12], rightUpperArm: [-0.3, 0, -s * 0.12],
+      }),
+    },
+    // Both arms up over her head through her sides, her back arched, her face to the ceiling.
+    stretch: {
+      len: 3.2,
+      holds: true,
+      env: plateau(0.25, 0.69),
+      bones: (s) => ({
+        spine: [-0.12, 0, 0], chest: [-0.12, 0, 0], head: [-0.25, 0, 0],
+        leftUpperArm: [0, 0, -s * 2.7], rightUpperArm: [0, 0, s * 2.7],
+        leftLowerArm: [0, 0, -s * 0.4], rightLowerArm: [0, 0, s * 0.4],
+      }),
+    },
+    // Her right hand up over her mouth (the elbow comes forward and in, the forearm folds up), her head back, the
+    // mouth open and the eyelids heavy (applyPoseFace).
+    yawn: {
+      len: 2.6,
+      holds: true,
+      env: plateau(0.3, 0.65),
+      bones: (s) => ({
+        chest: [-0.06, 0, 0], head: [-0.28, 0.08, 0],
+        rightUpperArm: [-0.9, -s * 0.4, -s * 0.5], rightLowerArm: [0, -s * 2.1, 0],
+      }),
+      face: { oh: 0.7, blink: 0.5 },
+    },
+  };
+  const poseFx = []; // [{ kind, from, cut, w }]
+  const poseSaved = []; // [{ b, q }] the bones turned this frame, as they were before
+  const poseQ = new THREE.Quaternion();
+  const poseE = new THREE.Euler();
+  let poseMouthOn = false;
+
+  // Held by the user, flying, or leaping at the cursor: no pose starts, and one under way fades out in 0.2 s. The
+  // panic before a leap (grab.state 'react') is not held: that is exactly when she should flinch.
+  const poseBlocked = () => dragging || phys.active || (grab && grab.state !== 'react') || mode === 'sleep';
+  // A held pose (stretch, yawn) also gives way to anything else she starts: a walk, a motion, another mode.
+  const holdingPose = () => poseFx.some((f) => POSES[f.kind].holds && !f.cut);
+
+  function startPoseFx(kind) {
+    if (!vrm?.humanoid || poseBlocked()) return false;
+    if (POSES[kind].holds && (!canMotion() || mode !== 'idle' || motion || !bubbleEl.classList.contains('hidden'))) return false;
+    const i = poseFx.findIndex((f) => f.kind === kind);
+    if (i >= 0) poseFx.splice(i, 1); // the same pose again starts over
+    poseFx.push({ kind, from: elapsed, cut: 0, w: 0 });
+    return true;
+  }
+
+  // The start of every frame, before the mixer: the bones the poses turned go back to what they were.
+  function undoPoseFx() {
+    for (const { b, q } of poseSaved) b.quaternion.copy(q);
+    poseSaved.length = 0;
+  }
+
+  // After the mixer (or the procedural pose): every pose under way, weighted by where it is, summed per bone.
+  function applyPoseFx() {
+    if (!poseFx.length || !vrm?.humanoid) return;
+    const s = vrm.meta?.metaVersion === '0' ? 1 : -1;
+    const sum = new Map();
+    for (let i = poseFx.length - 1; i >= 0; i--) {
+      const fx = poseFx[i], def = POSES[fx.kind];
+      if (!fx.cut && (poseBlocked() || (def.holds && (walkingNow() || motion || mode !== 'idle')))) fx.cut = elapsed;
+      const p = (elapsed - fx.from) / def.len;
+      const cutK = fx.cut ? 1 - (elapsed - fx.cut) / 0.2 : 1;
+      if (p >= 1 || cutK <= 0) {
+        poseFx.splice(i, 1);
+        continue;
+      }
+      fx.w = def.env(clamp(p, 0, 1)) * cutK;
+      for (const [name, [x, y, z]] of Object.entries(def.bones(s))) {
+        const a = sum.get(name) || [0, 0, 0];
+        a[0] += x * fx.w;
+        a[1] += y * fx.w;
+        a[2] += z * fx.w;
+        sum.set(name, a);
+      }
+    }
+    for (const [name, [x, y, z]] of sum) {
+      const b = vrm.humanoid.getNormalizedBoneNode(name);
+      if (!b) continue;
+      poseSaved.push({ b, q: b.quaternion.clone() });
+      b.quaternion.premultiply(poseQ.setFromEuler(poseE.set(x, y, z)));
+    }
+  }
+
+  // The yawn's open mouth and heavy eyelids, written after applyExpressions so they win while she yawns. applyExpressions
+  // writes blink every frame but not 'oh', so the mouth is set back to 0 once when the yawn is over.
+  function applyPoseFace() {
+    const em = vrm?.expressionManager;
+    if (!em) return;
+    const yawn = poseFx.find((f) => f.kind === 'yawn');
+    if (yawn) {
+      try { em.setValue('oh', POSES.yawn.face.oh * yawn.w); } catch {}
+      try { em.setValue('blink', Math.max(em.getValue('blink') || 0, POSES.yawn.face.blink * yawn.w)); } catch {}
+      poseMouthOn = true;
+    } else if (poseMouthOn) {
+      try { em.setValue('oh', 0); } catch {}
+      poseMouthOn = false;
+    }
+  }
+
+  // Getting sleepy before she lies down at 10 minutes: a stretch at 3, a yawn at 8. Once each per spell away; one that
+  // can't happen at that moment (she is walking, talking, held) is tried again at the next tick, and starting the
+  // yawn counts the stretch as done, so the two never come back to back.
+  const IDLE_POSES = [['stretch', 180], ['yawn', 480]];
+  const idlePosesDone = new Set();
+  function idlePoses(seconds) {
+    if (seconds < 2) {
+      idlePosesDone.clear();
+      return;
+    }
+    if (seconds >= 600) return;
+    for (let i = IDLE_POSES.length - 1; i >= 0; i--) {
+      const [kind, at] = IDLE_POSES[i];
+      if (seconds < at || idlePosesDone.has(kind)) continue;
+      if (startPoseFx(kind)) for (let j = 0; j <= i; j++) idlePosesDone.add(IDLE_POSES[j][0]);
+      return;
     }
   }
 
@@ -2100,7 +2243,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
       // The variant plays once: a fresh start gets the next flip no later than its end, a running one keeps its time left.
       if (idleAlt && d2 && !was) nextIdleSwitchAt = Math.min(nextIdleSwitchAt, elapsed + (d2.end - d2.start) - 0.5);
     }
-    if (mode === 'idle' && !dragging && !phys.active && !slide && !waitingTermId && !roamView && !pendingJump && !pendingNav && !pendingCross && !pendingHide && !grab && !motion) {
+    if (mode === 'idle' && !dragging && !phys.active && !slide && !waitingTermId && !roamView && !pendingJump && !pendingNav && !pendingCross && !pendingHide && !grab && !motion && !holdingPose()) {
       const W = vw();
       const m = M();
       if (elapsed >= nextFidgetAt) {
@@ -2212,6 +2355,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
     }
 
     if (vrm && modelRoot) {
+      undoPoseFx();
       updateMotion();
       const animName = desiredAnimName(walking);
       syncAnimationAction(animName);
@@ -2228,6 +2372,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
       } else {
         applyProceduralPose(animName);
       }
+      applyPoseFx();
 
       // Facing: turn body toward walk/jump direction (~80 deg), face camera otherwise
       let targetYaw = 0;
@@ -2255,6 +2400,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
       applyExpressions();
       updateLookAt();
       updateSkirtSprings(phys.active);
+      applyPoseFace();
       if (needsSpringReset) {
         modelRoot.updateMatrixWorld(true);
         vrm.springBoneManager?.reset();

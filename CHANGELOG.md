@@ -5,6 +5,8 @@ Each version's lines are its release notes: the app lists them on its "what's ne
 
 ## Next
 
+- Viktoria: she flinches when something fails, and when you open the theme chooser before she leaps at the cursor. Left alone she stretches after three minutes and yawns behind her hand after eight, before she lies down at ten; anything you do, or anything she has to do, cuts it short (Mac and Windows). Thanks to @EmirCobanOfficial on GitHub, EmirMac#7124 in the app
+
 ## 0.28.0
 
 - Spaceship attack in 3D: when a friend locks on, a metal cockpit frame closes round your screen, their ship comes in from deep space, every shot cracks the glass the moment it lands, air vents out and the glass seals itself again. Each shot and crack has its own sound
