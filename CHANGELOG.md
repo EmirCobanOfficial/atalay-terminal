@@ -5,6 +5,8 @@ Each version's lines are its release notes: the app lists them on its "what's ne
 
 ## Next
 
+- Viktoria: her face follows what happens. A failed build or test startles her and then makes her sad, and a second failure within 20 seconds makes her cross; her lips now shape the vowels of what she says instead of flapping, her wink closes one eye and her kiss puckers, and every expression eases in and out (Mac and Windows). Thanks to @EmirCobanOfficial on GitHub, EmirMac#7124 in the app
+
 ## 0.28.0
 
 - Spaceship attack in 3D: when a friend locks on, a metal cockpit frame closes round your screen, their ship comes in from deep space, every shot cracks the glass the moment it lands, air vents out and the glass seals itself again. Each shot and crack has its own sound

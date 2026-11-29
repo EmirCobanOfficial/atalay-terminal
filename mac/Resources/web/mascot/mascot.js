@@ -320,8 +320,11 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
     if (!text) {
       bubbleEl.classList.add('hidden');
       bubbleUntil = 0;
+      mouthPlan = [];
       return;
     }
+    mouthPlan = planMouth(text, ms);
+    mouthFrom = elapsed;
     bubbleEl.textContent = text;
     bubbleEl.classList.toggle('alert', !!alert);
     bubbleEl.classList.remove('hidden', 'side-left', 'side-right');
@@ -1317,6 +1320,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
           const term = findTerminal(ev.sid);
           if (term) goToTerminalTitleBar(term);
           setMode('alert', 4.5);
+          moodForFailure();
           say(bugLine(''), 4500, true);
         }
         break;
@@ -1337,6 +1341,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
           const term = findTerminal(ev.sid);
           if (term) goToTerminalTitleBar(term);
           setMode('alert', 4.5);
+          moodForFailure();
           const loc = ev.loc ? ` ${ev.loc}` : '';
           say(bugLine(loc), 4500, true);
         }
@@ -1346,6 +1351,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
         const term = findTerminal(ev.sid);
         if (term) goToTerminalTitleBar(term);
         setMode('alert', 4.5);
+        moodForFailure();
         const loc = ev.loc ? ` ${ev.loc}` : '';
         say(bugLine(loc), 4500, true);
         break;
@@ -1817,40 +1823,120 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
     }
   }
 
-  function applyExpressions() {
+  // ---- Face: a feeling on top of what her body is doing, and lip-sync from the bubble's own words ----
+
+  // Every expression the page drives. Each frame all of them start from 0 and are eased towards what the moment
+  // wants, so nothing on her face jumps. Her model has all of these, none binary and none overriding another, so they
+  // blend: she can speak while she is sad. No motion clip carries an expression track, so none is overwritten here.
+  const FACE_NAMES = ['happy', 'angry', 'sad', 'relaxed', 'surprised', 'blink', 'blinkLeft', 'blinkRight', 'aa', 'ih', 'ou', 'ee', 'oh'];
+  // How fast each follows what is wanted (per second, exponential): eyelids fast enough to still close in a blink, the
+  // mouth quick enough to keep up with syllables, feelings slow enough to read as feelings.
+  const FACE_RATE = { blink: 38, blinkLeft: 30, blinkRight: 30, aa: 28, ih: 28, ou: 28, ee: 28, oh: 28 };
+  const FACE_RATE_MOOD = 7;
+  const face = Object.fromEntries(FACE_NAMES.map((n) => [n, 0]));
+
+  // Mouth shapes for the vowels of her lines (they are English): o and u round the lips, e and i spread them, a opens
+  // the jaw. The peaks stay under 1: at full weight VRoid's mouth shapes look shouted.
+  const VISEME_OF = { a: 'aa', e: 'ee', i: 'ih', o: 'oh', u: 'ou' };
+  const VISEME_PEAK = { aa: 0.72, oh: 0.6, ou: 0.5, ee: 0.5, ih: 0.42 };
+  const SPEAK_SEC_PER_LETTER = 0.065;
+  let mouthPlan = []; // [{ t0, t1, v }], seconds after mouthFrom
+  let mouthFrom = 0;
+
+  // The bubble's words as mouth shapes in time: a vowel opens its shape for its letter's share of the speech, a
+  // consonant lets the mouth fall back towards closed, a space or a stop holds it shut a little longer, and an emoji is
+  // silent. Paced to her reading speed and never longer than the bubble, so her lips stop when she has said it.
+  function planMouth(text, ms) {
+    const units = [];
+    for (const ch of String(text || '')) {
+      const c = ch.toLowerCase()[0];
+      if (VISEME_OF[c]) units.push({ v: VISEME_OF[c], w: 1 });
+      else if (/[\p{L}\p{N}]/u.test(c)) units.push({ v: null, w: 0.8 });
+      else if (/[.,!?;:…]/.test(c)) units.push({ v: null, w: 2.2 });
+      else if (/\s/.test(c)) units.push({ v: null, w: 1 });
+    }
+    if (!units.some((u) => u.v)) return [];
+    const total = units.reduce((a, u) => a + u.w, 0);
+    const k = Math.min(total * SPEAK_SEC_PER_LETTER, (ms / 1000) * 0.9) / total;
+    const plan = [];
+    let t = 0;
+    for (const u of units) {
+      if (u.v) plan.push({ t0: t, t1: t + u.w * k, v: u.v });
+      t += u.w * k;
+    }
+    return plan;
+  }
+
+  // Her feeling, apart from what her body is doing (mode). Set by what happens and eased in and out by
+  // applyExpressions; the first moment of a bad one is a startle, then the feeling itself.
+  const MOOD_PEAK = { sad: 0.8, angry: 0.7 };
+  let mood = null; // { name, from, until, startle }
+  let lastFailAt = -Infinity;
+  function setMood(name, sec, startle = 0) {
+    mood = { name, from: elapsed, until: elapsed + sec, startle };
+  }
+  // Something failed: she is sad, or cross when it fails again within 20 seconds.
+  function moodForFailure() {
+    setMood(elapsed - lastFailAt < 20 ? 'angry' : 'sad', 4.5, 0.45);
+    lastFailAt = elapsed;
+  }
+
+  // Where a motion is, 0 at its start and 1 at the end of its window (the hold after it not counted).
+  const motionProgress = () => {
+    const len = Math.max(0.1, motion.def.end - motion.def.start);
+    return (elapsed - (motion.until - len - (motion.def.hold || 0))) / len;
+  };
+
+  function applyExpressions(dt = 1 / 30) {
     const em = vrm?.expressionManager;
     if (!em) return;
-
-    const names = ['happy', 'surprised', 'relaxed', 'blink', 'aa'];
-    for (const n of names) {
-      try { em.setValue(n, 0); } catch {}
-    }
+    if (mood && elapsed >= mood.until) mood = null;
+    const want = Object.fromEntries(FACE_NAMES.map((n) => [n, 0]));
 
     const isTalking = !bubbleEl.classList.contains('hidden');
+    const t = elapsed - mouthFrom;
+    const saidIt = !mouthPlan.length || t >= mouthPlan[mouthPlan.length - 1].t1;
     if (isTalking && mode !== 'sleep') {
-      const mouth = Math.max(0, Math.sin(elapsed * 16) * 0.5 + 0.35) * 0.65;
-      try { em.setValue('aa', mouth); } catch {}
+      if (mouthPlan.length) {
+        const slot = mouthPlan.find((s) => t >= s.t0 && t < s.t1);
+        if (slot) want[slot.v] = VISEME_PEAK[slot.v];
+      } else {
+        want.aa = Math.max(0, Math.sin(elapsed * 16) * 0.5 + 0.35) * 0.65;
+      }
     }
 
+    // Sleep wins, then joy (a success after a failure is a happy moment), then a feeling, then a plain startle.
     if (mode === 'sleep') {
-      try { em.setValue('relaxed', 0.85); } catch {}
-      try { em.setValue('blink', 1); } catch {}
-      return;
+      want.relaxed = 0.85;
+      want.blink = 1;
+    } else if (mode === 'cheer') {
+      want.happy = 0.95;
+    } else if (mood) {
+      if (elapsed - mood.from < mood.startle) want.surprised = 0.9;
+      else want[mood.name] = MOOD_PEAK[mood.name] ?? 0.8;
+    } else if (mode === 'alert') {
+      want.surprised = 1;
+    } else if (isTalking && mode === 'idle') {
+      want.happy = 0.45;
     }
 
-    if (mode === 'alert') {
-      try { em.setValue('surprised', 1); } catch {}
-      return;
+    // The wink and kiss motions move only her body: the wink gets its closed eye, the kiss its pucker once she has
+    // finished speaking (the lines that start it are spoken, and her lips can't do both).
+    if (motion && mode !== 'sleep' && (motion.key === 'wink' || motion.key === 'kiss')) {
+      const p = motionProgress();
+      if (motion.key === 'wink' && p > 0.35 && p < 0.6) want.blinkLeft = 1;
+      if (motion.key === 'kiss' && p > 0.3 && p < 0.75 && saidIt) want.ou = Math.max(want.ou, 0.6);
     }
 
-    if (mode === 'cheer' || (isTalking && mode === 'idle')) {
-      try { em.setValue('happy', mode === 'cheer' ? 0.95 : 0.45); } catch {}
+    if (mode !== 'sleep' && mode !== 'cheer' && mode !== 'alert' && !want.blinkLeft) {
+      const bp = elapsed % 4.0;
+      if (bp > 3.85) want.blink = Math.sin(((bp - 3.85) / 0.15) * Math.PI);
     }
 
-    const bp = elapsed % 4.0;
-    if (bp > 3.85 && mode !== 'cheer') {
-      const blinkVal = Math.sin(((bp - 3.85) / 0.15) * Math.PI);
-      try { em.setValue('blink', blinkVal); } catch {}
+    for (const n of FACE_NAMES) {
+      face[n] += (want[n] - face[n]) * (1 - Math.exp(-(FACE_RATE[n] || FACE_RATE_MOOD) * dt));
+      if (face[n] < 0.002) face[n] = 0;
+      try { em.setValue(n, face[n]); } catch {}
     }
   }
 
@@ -2252,7 +2338,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
       renderedPos = { x: pos.x, y: pos.y };
       modelRoot.scale.set(squashXZ, squashY, squashXZ);
 
-      applyExpressions();
+      applyExpressions(dt);
       updateLookAt();
       updateSkirtSprings(phys.active);
       if (needsSpringReset) {
