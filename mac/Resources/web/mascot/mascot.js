@@ -111,6 +111,36 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
   const MOTION_FADE_OUT = 0.4; // seconds to crossfade from a motion back to the next animation
   const motionAnimName = (key) => `m:${key}`;
 
+  // ---- Look: her hair, outfit and eyes recoloured on the model she already has (Settings > Appearance) ----
+  // The pak may not carry other clothes or hairstyles (the VRoid and Maron terms), so a look repaints the textures she
+  // comes with. Per part: h the hue in degrees, s how saturated it ends up, and [lo, hi] the lightness its pixels are
+  // squeezed into. The squeeze is what makes a look work at all: her tops are nearly white and white has no colour to
+  // steer, so lightness has to come down before a hue shows. It is a straight line, so every pixel keeps its place in
+  // her shading and her patterns and outlines stay hers; hi below 0.5 is how Noir dresses her in black. Alpha is never
+  // touched. VRoid names every material after the part it covers, so the parts are read off the names, and skin and
+  // face are never among them. 'theme' is not here: it is built from the accent the app sends (themeLook).
+  const LOOKS = {
+    default: null,
+    sakura: {
+      hair: { h: 335, s: 0.45, lo: 0.2, hi: 0.78 },
+      cloth: { h: 348, s: 0.34, lo: 0.14, hi: 0.8 },
+      eye: { h: 320, s: 0.6, lo: 0.05, hi: 0.85 },
+    },
+    noir: {
+      hair: { h: 260, s: 0.1, lo: 0.02, hi: 0.4 },
+      cloth: { h: 250, s: 0.08, lo: 0.03, hi: 0.36 },
+      eye: { h: 210, s: 0.32, lo: 0.05, hi: 0.72 },
+    },
+    nord: {
+      hair: { h: 205, s: 0.38, lo: 0.16, hi: 0.74 },
+      cloth: { h: 218, s: 0.32, lo: 0.1, hi: 0.7 },
+      eye: { h: 192, s: 0.55, lo: 0.05, hi: 0.85 },
+    },
+  };
+  const LOOK_NAMES = ['default', 'sakura', 'noir', 'nord', 'theme'];
+  // [slot, the material names it covers]. Her outline materials are copies of these and are caught by the same test.
+  const LOOK_SLOTS = [['hair', /_HAIR/i], ['cloth', /_CLOTH/i], ['eye', /EyeIris/i]];
+
   const SETTINGS_PANES = ['appearance', 'chats', 'shortcuts', 'general'];
 
   // Official three-vrm Mixamo -> VRM humanoid bone map
@@ -1169,6 +1199,11 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
         resetMischiefTimers();
         break;
       }
+      // Settings > Appearance: her hair, outfit and eyes recoloured, and the theme's accent for the Theme look.
+      case 'look': {
+        applyLook(ev.id, ev.accent);
+        break;
+      }
       case 'typing': {
         // The user is typing into a terminal; with some luck she goes and closes (hides) it.
         const m = M();
@@ -1854,6 +1889,196 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
     }
   }
 
+  // ---- Look ----
+
+  // Her materials by part, with the textures and the colour factor she came with, and the recoloured textures of the
+  // look she wears now (one set at a time: the one before is thrown away).
+  const lookMats = []; // [{ mat, slot, map, shade, color }]
+  // The key holds the accent as well as the look's name: every theme wears the same 'theme', and without it a theme
+  // change would hand her back the colours of the theme before.
+  const lookMade = new Map(); // `${look}:${accent}:${slot}:${map.uuid}` -> THREE.Texture
+  let lookNow = 'default';
+  let lookAccent = null;
+
+  // Read once, after the model is loaded. A model whose materials are named otherwise leaves this empty, and she then
+  // simply looks as she always did. Every material of hers has a texture to itself, so recolouring one touches nothing
+  // else; a texture that her skin or her face also uses is left out all the same, in case she is ever repacked from a
+  // model that shares one.
+  function collectLookMaterials() {
+    lookMats.length = 0;
+    const found = [];
+    const offLimits = new Set();
+    vrm?.scene?.traverse((obj) => {
+      const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+      for (const mat of mats) {
+        const hit = LOOK_SLOTS.find(([, re]) => re.test(mat.name || ''));
+        if (!hit) {
+          if (mat.map) offLimits.add(mat.map);
+          continue;
+        }
+        if (!mat.map || found.some((m) => m.mat === mat)) continue;
+        found.push({ mat, slot: hit[0], map: mat.map, shade: mat.shadeMultiplyTexture || null, color: mat.color?.clone() || null });
+      }
+    });
+    for (const m of found) if (!offLimits.has(m.map)) lookMats.push(m);
+  }
+
+  // A hex colour (#rrggbb) as hue in degrees, saturation and lightness. Parsed here rather than through THREE.Color,
+  // which converts into the renderer's colour space first and would move the saturation.
+  function hexHSL(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    const r = ((n >> 16) & 255) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    const l = (max + min) / 2, d = max - min;
+    if (!d) return { h: 0, s: 0, l };
+    const h = max === r ? (g - b) / d : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return { h: ((h * 60) % 360 + 360) % 360, s: d / (1 - Math.abs(2 * l - 1)), l };
+  }
+
+  // The theme's accent as a look: its hue everywhere, a little calmer on the cloth and a little stronger in her eyes.
+  // A dark accent dresses her darker, a bright one lighter, within the same kind of band the fixed looks use.
+  function themeLook(hex) {
+    if (!hex) return null;
+    const { h, s, l } = hexHSL(hex);
+    const sat = clamp(s, 0.2, 0.62);
+    const hi = clamp(0.45 + l * 0.45, 0.4, 0.82);
+    return {
+      hair: { h, s: sat, lo: hi * 0.22, hi },
+      cloth: { h, s: sat * 0.85, lo: hi * 0.16, hi: hi * 0.92 },
+      eye: { h, s: Math.min(1, sat + 0.15), lo: 0.05, hi: 0.85 },
+    };
+  }
+
+  // Every pixel's hue set to want.h, its saturation moved towards want.s, and its lightness squeezed into
+  // [want.lo, want.hi] (the whole range when a look doesn't say). Alpha is left alone. The hue is the same for the
+  // whole texture, so which channel takes which part of it is worked out once, not per pixel.
+  function recolorPixels(px, want) {
+    const hp = (((want.h % 360) + 360) % 360) / 60;
+    const xf = 1 - Math.abs((hp % 2) - 1);
+    const seg = Math.floor(hp) % 6;
+    const cIdx = [0, 1, 1, 2, 2, 0][seg];
+    const xIdx = [1, 0, 2, 1, 0, 2][seg];
+    const lo = typeof want.lo === 'number' ? want.lo : 0;
+    const span = (typeof want.hi === 'number' ? want.hi : 1) - lo;
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i + 3] === 0) continue;
+      const r = px[i] / 255, g = px[i + 1] / 255, b = px[i + 2] / 255;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      const l0 = (max + min) / 2, d = max - min;
+      const was = d === 0 ? 0 : d / (1 - Math.abs(2 * l0 - 1));
+      const l = lo + l0 * span;
+      // The pixel's own saturation only widens what the look asks for, it is never added to it: Noir asks for almost
+      // none and must come out near-grey even over her strongly coloured hair.
+      const s = Math.min(1, want.s * (1 + was * 0.5));
+      const c = (1 - Math.abs(2 * l - 1)) * s;
+      const m = l - c / 2;
+      const base = clamp(Math.round(m * 255), 0, 255);
+      px[i] = px[i + 1] = px[i + 2] = base;
+      px[i + cIdx] = clamp(Math.round((m + c) * 255), 0, 255);
+      px[i + xIdx] = clamp(Math.round((m + c * xf) * 255), 0, 255);
+    }
+  }
+
+  // The same picture, recoloured, as a texture with the source's own settings. null when it can't be read (no image
+  // yet, or one too big to walk): the caller then tints the colour factor instead. A plain canvas, not an
+  // OffscreenCanvas: Safari only got a 2D context on those in 16.4, and the app runs on macOS 13.0 too.
+  function recolorTexture(src, want) {
+    const img = src?.image;
+    const w = img?.width | 0, h = img?.height | 0;
+    if (!w || !h || w > 4096 || h > 4096) return null;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0);
+      const data = ctx.getImageData(0, 0, w, h);
+      recolorPixels(data.data, want);
+      ctx.putImageData(data, 0, 0);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = src.colorSpace;
+      tex.flipY = src.flipY;
+      tex.wrapS = src.wrapS;
+      tex.wrapT = src.wrapT;
+      tex.offset.copy(src.offset);
+      tex.repeat.copy(src.repeat);
+      tex.magFilter = src.magFilter;
+      tex.minFilter = src.minFilter;
+      tex.generateMipmaps = src.generateMipmaps;
+      tex.needsUpdate = true;
+      return tex;
+    } catch {
+      return null;
+    }
+  }
+
+  // The bubble, the sparks and the zzz on the theme's accent while she wears the Theme look; otherwise their own
+  // colours (the CSS keeps them as the fallback of each variable).
+  function setLookAccent(hex) {
+    const names = ['--viktoria-line', '--viktoria-glow', '--viktoria-spark', '--viktoria-sparkglow'];
+    const root = document.documentElement;
+    if (!hex) {
+      for (const n of names) root.style.removeProperty(n);
+      return;
+    }
+    const n = parseInt(hex.slice(1), 16);
+    const rgb = `${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`;
+    root.style.setProperty('--viktoria-line', `rgba(${rgb}, 0.65)`);
+    root.style.setProperty('--viktoria-glow', `rgba(${rgb}, 0.18)`);
+    root.style.setProperty('--viktoria-spark', hex);
+    root.style.setProperty('--viktoria-sparkglow', `rgba(${rgb}, 0.85)`);
+  }
+
+  // A texture we couldn't read (its picture isn't there, or it is huge): the material's colour factor is tinted
+  // instead. Weaker than a recoloured texture, never a broken one.
+  function tintFallback(m, want) {
+    if (!m.mat.color) return;
+    m.mat.color.setHSL((((want.h % 360) + 360) % 360) / 360, Math.min(1, want.s + 0.2), 0.62);
+    m.mat.needsUpdate = true;
+  }
+
+  // The look the app asks for. 'default' puts her own textures and colours back; anything else shows the recoloured
+  // ones, built once per look and part and kept while they are worn. Called before the model is loaded too (her page
+  // is told the look as soon as it answers): the choice is kept and collectLookMaterials' caller applies it.
+  function applyLook(id, accent) {
+    lookNow = LOOK_NAMES.includes(id) ? id : 'default';
+    lookAccent = typeof accent === 'string' && /^#[0-9a-f]{6}$/i.test(accent) ? accent : null;
+    setLookAccent(lookNow === 'theme' ? lookAccent : null);
+    if (!lookMats.length) return;
+    const want = lookNow === 'theme' ? themeLook(lookAccent) : LOOKS[lookNow];
+    const keep = new Set();
+    for (const m of lookMats) {
+      const slotWant = want?.[m.slot];
+      if (!slotWant) {
+        m.mat.map = m.map;
+        if (m.shade) m.mat.shadeMultiplyTexture = m.shade;
+        if (m.color) m.mat.color.copy(m.color);
+        m.mat.needsUpdate = true;
+        continue;
+      }
+      const key = `${lookNow}:${lookAccent || ''}:${m.slot}:${m.map.uuid}`;
+      let tex = lookMade.get(key);
+      if (!tex) {
+        tex = recolorTexture(m.map, slotWant);
+        if (!tex) {
+          tintFallback(m, slotWant);
+          continue;
+        }
+        lookMade.set(key, tex);
+      }
+      keep.add(key);
+      if (m.color) m.mat.color.copy(m.color);
+      m.mat.map = tex;
+      if (m.shade === m.map) m.mat.shadeMultiplyTexture = tex;
+      m.mat.needsUpdate = true;
+    }
+    for (const [key, tex] of lookMade) {
+      if (keep.has(key)) continue;
+      tex.dispose();
+      lookMade.delete(key);
+    }
+  }
+
   function updateSkirtSprings(falling) {
     for (const item of skirtJoints) {
       const s = item.joint.settings;
@@ -2414,6 +2639,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
       falling: phys.active,
       platform: currentPlatId,
       loaded: !!vrm,
+      look: { id: lookNow, mats: lookMats.map((m) => `${m.slot}:${m.mat.name}`) },
     }),
   };
   // Now the app can reach her: it sends the Mischief level, the screen and the rest (Mascot.swift pageReady).
@@ -2488,6 +2714,9 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
           }
         }
       }
+
+      collectLookMaterials();
+      applyLook(lookNow, lookAccent);
 
       if (vrm.lookAt) vrm.lookAt.target = lookAtTarget;
 

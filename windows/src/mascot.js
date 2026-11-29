@@ -122,9 +122,35 @@ function createMascot(o) {
     pushToPages();
   }
 
+  // ---------- her look (the Mac's Mascot.swift; mascot.js LOOKS) ----------
+  // Her hair, outfit and eyes recoloured on the model she already has. 'default' is as she comes; 'theme' takes the
+  // hue of the chosen theme's accent, and her speech bubble and sparks take it too while she wears it.
+  const LOOKS = ['default', 'sakura', 'noir', 'nord', 'theme'];
+  const look = () => {
+    const v = settings.get('mascotLook');
+    return LOOKS.includes(v) ? v : 'default';
+  };
+
+  function setLook(id) {
+    settings.set('mascotLook', LOOKS.includes(id) ? id : 'default');
+    sendLook();
+    pushToPages();
+  }
+
+  // Her page is told the look and the theme's accent together, as the Mac's sendLook does.
+  function sendLook() {
+    const accent = (o.accent && o.accent()) || '#f88008';
+    sendEvent({ type: 'look', id: look(), accent: /^#[0-9a-f]{6}$/i.test(accent) ? accent : '#f88008' });
+  }
+
+  // A theme change reaches her only through the Theme look; every other look is hers and stays as it is.
+  function themeChanged() {
+    if (loaded && look() === 'theme') sendLook();
+  }
+
   // The dashboard's pages (Settings' switch and Mischief block, the panels reporting in app.js) and the chats list's.
   function pushToPages() {
-    const js = `window.__mascotEnabled = ${enabled()}; window.__mascotMischief = ${mischief()}; window.dispatchEvent(new Event('mascotchange'))`;
+    const js = `window.__mascotEnabled = ${enabled()}; window.__mascotMischief = ${mischief()}; window.__mascotLook = ${JSON.stringify(look())}; window.dispatchEvent(new Event('mascotchange'))`;
     for (const v of [o.dashView(), o.chatsView()]) o.run(v, js);
     pushAsset();
   }
@@ -215,6 +241,7 @@ function createMascot(o) {
       if (win !== w) return;
       loaded = true;
       sendEvent({ type: 'mischief', level: mischief() });
+      sendLook();
       sendScreenInfo();
       syncActive();
       if (shown) {
@@ -1056,7 +1083,7 @@ function createMascot(o) {
   }
 
   return {
-    enabled, stored, setEnabled, mischief, setMischief, pushToPages, pushAsset, assetChanged, refresh, stop, appMouse,
+    enabled, stored, setEnabled, mischief, setMischief, look, setLook, themeChanged, pushToPages, pushAsset, assetChanged, refresh, stop, appMouse,
     has: (wc) => alive() && win.webContents === wc,
     handle, dashboardChanged, terminalsChanged: dashboardChanged, onDisplaysChanged, focusChanged, setAsleep,
     onThemeChooserOpened, updateWebPanels, updateSidebarRects, updateSessions, onEvents, onSocial, onTyping, updateIdle,

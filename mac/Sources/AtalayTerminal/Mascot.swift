@@ -121,9 +121,31 @@ final class Mascot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         sendEvent(["type": "mischief", "level": mischief])
     }
 
-    /// Tells the settings page (the dashboard's web view) the level, for its Mischief control.
+    /// Tells the settings page (the dashboard's web view) the level and the look, for its Mischief and Look controls.
     func pushMischiefToPage() {
-        manager?.mascotPageEval("window.__mascotMischief = \(mischief); window.__mascotEnabled = \(Self.isEnabled); \(assetJS)window.dispatchEvent(new Event('mascotchange'))")
+        manager?.mascotPageEval("window.__mascotMischief = \(mischief); window.__mascotLook = '\(look)'; window.__mascotEnabled = \(Self.isEnabled); \(assetJS)window.dispatchEvent(new Event('mascotchange'))")
+    }
+
+    // MARK: - Look (her hair, outfit and eyes: mascot.js LOOKS)
+
+    private static let lookKey = "mascotLook"
+    private static let looks = ["default", "sakura", "noir", "nord", "theme"]
+
+    /// The look she wears; "default" is as she comes, and anything the page wouldn't know becomes that.
+    var look: String {
+        let v = UserDefaults.standard.string(forKey: Self.lookKey) ?? "default"
+        return Self.looks.contains(v) ? v : "default"
+    }
+
+    func setLook(_ id: String) {
+        UserDefaults.standard.set(Self.looks.contains(id) ? id : "default", forKey: Self.lookKey)
+        sendLook()
+    }
+
+    /// Her page is told the look and the theme's accent together: the Theme look is made from that accent, and so are
+    /// her speech bubble and her sparks while she wears it.
+    private func sendLook() {
+        sendEvent(["type": "look", "id": look, "accent": ThemeStore.shared.current.accent])
     }
 
     // MARK: - Screens
@@ -390,6 +412,14 @@ final class Mascot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
                 }
             })
         }
+        // A theme change reaches her only through the Look she was given: the Theme look takes the new accent, and so
+        // does her speech bubble while she wears it. Every other look is hers and stays as it is.
+        observers.append(nc.addObserver(forName: ThemeStore.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.look == "theme", self.loaded else { return }
+                self.sendLook()
+            }
+        })
         // Her switch (not the theme: the theme no longer shows or hides her, and her colours are her own).
         observers.append(nc.addObserver(forName: Mascot.changed, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -776,6 +806,7 @@ final class Mascot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         lastTerminalsJSON = ""
         lastPlatformsJSON = ""
         sendEvent(["type": "mischief", "level": mischief])
+        sendLook()
         sendScreenInfo()
         syncActive()
         if shown {

@@ -5,6 +5,8 @@ Each version's lines are its release notes: the app lists them on its "what's ne
 
 ## Next
 
+- Viktoria: Look, in Settings › Appearance. Sakura, Noir and Nord recolour her hair, her outfit and her eyes, and Theme takes the hue of the colour theme you chose — her speech bubble and her sparks follow it too. Default leaves her exactly as she is, and nothing is downloaded for any of them (Mac and Windows). Thanks to @EmirCobanOfficial on GitHub, EmirMac#7124 in the app
+
 ## 0.28.0
 
 - Spaceship attack in 3D: when a friend locks on, a metal cockpit frame closes round your screen, their ship comes in from deep space, every shot cracks the glass the moment it lands, air vents out and the glass seals itself again. Each shot and crack has its own sound

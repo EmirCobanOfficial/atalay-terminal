@@ -32,6 +32,12 @@ window.Settings = (() => {
   // Her on/off switch: native keeps it and sets window.__mascotEnabled (then fires 'mascotchange').
   const mascotOn = () => window.__mascotEnabled === true && (window.MascotUI ? window.MascotUI.ready() : true);
   const MISCHIEF_NAMES = ['Calm', 'Playful', 'Naughty', 'Crazy'];
+  // Her look (mascot.js LOOKS; the app keeps the pick). Theme takes the hue of the chosen theme's accent.
+  const LOOK_NAMES = [['default', 'Default'], ['sakura', 'Sakura'], ['noir', 'Noir'], ['nord', 'Nord'], ['theme', 'Theme']];
+  const mascotLook = () => {
+    const v = String(window.__mascotLook || '');
+    return LOOK_NAMES.some(([id]) => id === v) ? v : 'default';
+  };
   const mischiefLevel = () => {
     const n = Number(window.__mascotMischief);
     return Number.isInteger(n) && n >= 0 && n <= 3 ? n : 3;
@@ -93,6 +99,8 @@ window.Settings = (() => {
         `<div class="st-mascot-more"${mascotOn() ? '' : ' hidden'}>` +
         row('Mischief', 'How often Viktoria clicks around and wanders',
           `<span class="lb-seg ui-seg st-mischief">${MISCHIEF_NAMES.map((n, i) => `<button type="button" data-level="${i}" class="${i === mischiefLevel() ? 'on' : ''}">${n}</button>`).join('')}</span>`) +
+        row('Look', "Viktoria's hair, outfit and eyes \u00b7 Theme follows the colour theme's accent",
+          `<span class="lb-seg ui-seg st-look">${LOOK_NAMES.map(([id, n]) => `<button type="button" data-look="${id}" class="${id === mascotLook() ? 'on' : ''}">${n}</button>`).join('')}</span>`) +
         '</div>' +
         // The downloaded files can go again (a quiet button, only while she is downloaded: cloud.js MascotUI).
         `<div class="mas-rm-wrap" hidden><button type="button" class="mas-remove">Remove download (<span class="mas-mb">34</span> MB)</button></div>`) +
@@ -272,6 +280,7 @@ window.Settings = (() => {
     }
     page.querySelectorAll('.st-mascot-more').forEach((el) => (el.hidden = !on));
     page.querySelectorAll('.st-mischief button').forEach((x) => x.classList.toggle('on', Number(x.dataset.level) === mischiefLevel()));
+    page.querySelectorAll('.st-look button').forEach((x) => x.classList.toggle('on', x.dataset.look === mascotLook()));
     window.MascotUI?.paint();
   }
   window.addEventListener('mascotchange', paintMascot);
@@ -389,6 +398,14 @@ window.Settings = (() => {
       window.__mascotMischief = level;
       window.dispatchEvent(new Event('mascotchange'));
       window.webkit?.messageHandlers?.radar?.postMessage({ type: 'mascotMischief', level });
+    };
+    const look = page.querySelector('.st-look');
+    if (look) look.onclick = (e) => {
+      const b = e.target.closest('button[data-look]');
+      if (!b) return;
+      window.__mascotLook = b.dataset.look;
+      window.dispatchEvent(new Event('mascotchange'));
+      window.webkit?.messageHandlers?.radar?.postMessage({ type: 'mascotLook', id: b.dataset.look });
     };
     // Who fired at me: its switch, kept with the account (`social.hitCard`) and synced like the others.
     const hit = page.querySelector('.hk-sw.cf-hit');

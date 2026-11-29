@@ -246,6 +246,7 @@ const themes = createThemes({
       if (wc && !wc.isDestroyed()) wc.send('atl:theme', css);
     }
     if (dash) { for (const w of [dash, dashView]) w.setBackgroundColor(themes.color('--bg')); noteWindows.setBackground(themes.color('--bg')); }
+    mascot.themeChanged();
   },
   // Settings' text size: the dashboard zooms, as a browser does.
   onScale(factor) {
@@ -753,6 +754,8 @@ const mascot = createMascot({
   run,
   dash: () => dash, dashView: () => dashView, chatsView: () => null,
   terminals: mascotTerminals,
+  // The chosen theme's accent, for her Theme look (and her bubble while she wears it).
+  accent: () => themes.current().accent,
   inFront: () => appInFront(),
   openView: mascotOpenView,
   navTap: mascotNavTap,
@@ -2119,6 +2122,8 @@ function handleRadar(msg) {
       return mascotAsset.remove(), true;
     case 'mascotMischief':
       return mascot.setMischief(typeof msg.level === 'number' && Number.isFinite(msg.level) ? msg.level : 3), true;
+    case 'mascotLook':
+      return mascot.setLook(typeof msg.id === 'string' ? msg.id : 'default'), true;
     case 'mascotThemeGuard':
       return mascot.onThemeChooserOpened(), true;
     case 'mascotPanels':

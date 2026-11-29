@@ -424,6 +424,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case "mascotRemove": MascotAsset.shared.remove()
         case "mascotMischief":
             Mascot.shared.setMischief((msg["level"] as? NSNumber)?.intValue ?? 3)
+        case "mascotLook":
+            Mascot.shared.setLook(msg["id"] as? String ?? "default")
         case "mascotPanels":
             Mascot.shared.updateWebPanels(
                 msg["panels"] as? [[String: Any]] ?? [],
